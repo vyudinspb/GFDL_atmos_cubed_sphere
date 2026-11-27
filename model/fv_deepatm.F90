@@ -398,11 +398,12 @@ module fv_deepatm_mod
       real, intent(in), dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz+1)  :: rad_int 
 ! local
       real, dimension(bd%is:bd%ie,bd%js:bd%je,npz) :: vol_da, vol_sa
-      real :: tvol_da, tvol_sa, rad_mid,rda2, vda_cor , dza
+      real :: tvol_da, tvol_sa, rad_mid,rda2, vda_cor , dza, c12
       
       integer :: i, j, k   
        tvol_da =0.
        tvol_sa =0.
+       c12 = 1./12.
         do k=1,npz
          do j=js,je
           do i=is,ie  
@@ -411,10 +412,10 @@ module fv_deepatm_mod
 ! area corr	  
 	  rda2 = (rad_mid/radius)**2
 ! radial corr	  
-	  vda_cor = 1. + dza/rad_mid +1./3.*(dza/rad_mid)**2.
+	  vda_cor = rda2 +c12*(dza/rad_mid)**2.
 	  
 	   vol_sa(i,j,k) = gridstruct%area(i,j)*dza
-	   vol_da(i,j,k) = gridstruct%area(i,j)*rda2*dza*vda_cor 
+	   vol_da(i,j,k) = gridstruct%area(i,j)*dza*vda_cor 
 	   tvol_da = tvol_da +vol_da(i,j,k)
 	   tvol_sa = tvol_sa +vol_sa(i,j,k)
           enddo 
@@ -484,6 +485,10 @@ module fv_deepatm_mod
 	   enddo 	   
 	  enddo 
 	enddo  
+	
+	return
+	
+! diag prints	
     if (is_master()) then 
 	write(*, *), 'dens_wam ', maxval(wam_dens(is:ie, js:je,1:npz)), minval(wam_dens(is:ie, js:je,1:npz)) 
 	write(*, *), 'dens_hyd ', maxval(wam_dhyd(is:ie, js:je,1:npz)), minval(wam_dhyd(is:ie, js:je,1:npz)) 
