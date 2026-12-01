@@ -100,7 +100,7 @@ module multi_gases_mod
       num_wat = nwat
       ind_gas = num_wat+1
 !      
-! fv_sg.F90:   nwat==6 then ( sphum + 5 wbased)  nwat = 7 (+hailwat)
+! fv_sg.F90:   nwat==6 then ( sphum + 5 water-based)  nwat = 7 (+hailwat)
 ! fv_sg.F90:   qcon = q0(liq_wat)+q0(ice_wat)+q0(snowwat)+q0(rainwat)+q0(graupel)
 !     
 ! ngas =ncnst = nq_tracers +1 [12+1]	  nwat = 6  o3-o2-o 789 [10-kg-11](TKE-12) 13-KAPPA  
