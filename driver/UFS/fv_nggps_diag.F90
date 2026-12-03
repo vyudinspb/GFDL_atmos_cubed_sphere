@@ -77,7 +77,7 @@ module fv_nggps_diags_mod
  use field_manager_mod,  only: MODEL_ATMOS
  use fv_diagnostics_mod, only: range_check, dbzcalc,max_vv,get_vorticity, &
                                max_uh,max_vorticity,bunkers_vector,       &
-                               helicity_relative_CAPS,max_vorticity_hy1
+                               helicity_relative_CAPS,max_vorticity_hy1, fv_time
  use fv_arrays_mod,      only: fv_atmos_type
  use module_diag_hailcast, only: do_hailcast, id_hailcast_dhail,         &
                                  id_hailcast_dhail1, id_hailcast_dhail2, &
@@ -100,6 +100,8 @@ module fv_nggps_diags_mod
  use multi_gases_mod,  only:  virq
 #endif
 
+ use fv_mp_mod,        only: is_master
+
  implicit none
  private
 
@@ -110,6 +112,11 @@ module fv_nggps_diags_mod
  logical master
  integer :: id_ua, id_va, id_pt, id_delp, id_pfhy, id_pfnh
  integer :: id_w, id_delz, id_diss, id_ps, id_hs, id_dbz, id_omga
+ 
+! ufswam_swa: 
+ integer :: id_dens, id_zhyd, id_dhyd 
+ integer :: kstt_dens, kstt_dhyd, kstt_zhyd, kend_dens, kend_dhyd, kend_zhyd
+  
  integer :: kstt_ua, kstt_va, kstt_pt, kstt_delp, kstt_pfhy
  integer :: kstt_pfnh, kstt_w, kstt_delz, kstt_diss, kstt_ps,kstt_hs
  integer :: kend_ua, kend_va, kend_pt, kend_delp, kend_pfhy
@@ -118,6 +125,47 @@ module fv_nggps_diags_mod
  integer :: kstt_windvect, kend_windvect
  integer :: kstt_o3_ave, kend_o3_ave, kstt_pm25_ave, kend_pm25_ave
  integer :: kstt_no_ave, kend_no_ave, kstt_no2_ave, kend_no2_ave
+ 
+!
+! UFSWAM-2026 Tidal diagnostics (24-hr, 12-hr, 8-hr modes + daily mean)
+! 
+ integer :: id_ps24s,  id_ps24c, id_ps12s,  id_ps12c, id_ps08s,  id_ps08c
+ integer :: id_psav 
+ integer :: kstt_ps24s, kstt_ps24c, kstt_ps12s, kstt_ps12c, kstt_ps08s, kstt_ps08c
+ integer :: kstt_psav
+ 
+ integer :: kend_ps24s, kend_ps24c, kend_ps12s, kend_ps12c, kend_ps08s, kend_ps08c
+ integer :: kend_psav 
+   
+ integer :: id_t24s,  id_t24c, id_t12s,  id_t12c, id_t08s,  id_t08c 
+ integer :: id_tav 
+ integer :: kstt_t24s,  kstt_t24c, kstt_t12s,  kstt_t12c, kstt_t08s,  kstt_t08c 
+ integer :: kstt_tav 
+ integer :: kend_t24s,  kend_t24c, kend_t12s,  kend_t12c, kend_t08s,  kend_t08c 
+ integer :: kend_tav 
+ 
+ integer :: id_v24s,  id_v24c, id_v12s,  id_v12c, id_v08s,  id_v08c
+ integer :: id_vav  
+ integer :: kstt_v24s,  kstt_v24c, kstt_v12s,  kstt_v12c, kstt_v08s,  kstt_v08c 
+ integer :: kstt_vav 
+ integer :: kend_v24s,  kend_v24c, kend_v12s,  kend_v12c, kend_v08s,  kend_v08c 
+ integer :: kend_vav  
+ 
+ integer :: id_u24s,  id_u24c, id_u12s,  id_u12c, id_u08s,  id_u08c
+ integer :: id_uav
+ integer :: kstt_u24s,  kstt_u24c, kstt_u12s,  kstt_u12c, kstt_u08s,  kstt_u08c 
+ integer :: kstt_uav 
+ integer :: kend_u24s,  kend_u24c, kend_u12s,  kend_u12c, kend_u08s,  kend_u08c 
+ integer :: kend_uav 
+ 
+ integer :: id_w24s,  id_w24c, id_w12s,  id_w12c, id_w08s,  id_w08c   
+ integer :: id_wav 
+ integer :: kstt_w24s,  kstt_w24c, kstt_w12s,  kstt_w12c, kstt_w08s,  kstt_w08c 
+ integer :: kstt_wav 
+ integer :: kend_w24s,  kend_w24c, kend_w12s,  kend_w12c, kend_w08s,  kend_w08c 
+ integer :: kend_wav   
+!------------------------------ tides PS, T, U, V, W 
+  
  integer :: id_wmaxup,id_wmaxdn,kstt_wup, kend_wup,kstt_wdn,kend_wdn
  integer :: id_uhmax03,id_uhmin03,id_uhmax25,id_uhmin25,id_maxvort01
  integer :: id_maxvorthy1,kstt_maxvorthy1,kstt_maxvort01,id_ustm
@@ -141,7 +189,7 @@ module fv_nggps_diags_mod
  logical :: use_wrtgridcomp_output=.false.
  integer :: sphum, liq_wat, ice_wat       !< GFDL physics
  integer :: rainwat, snowwat, graupel
- real :: vrange(2), wrange(2), trange(2)
+ real :: vrange(2), wrange(2), trange(2), psrange(2), urange(2)
  real :: skrange(2) = (/ -10000000.0,  10000000.0 /)  !< dissipation estimate for SKEB
 
 ! file name
@@ -161,6 +209,18 @@ module fv_nggps_diags_mod
  real, dimension(:,:),allocatable :: uhmax25,uhmin25,maxvort01
  real, dimension(:,:),allocatable :: maxvorthy1,maxvort02
  real, dimension(:,:,:),allocatable :: o3_ave,pm25_ave,no_ave,no2_ave
+ 
+! UFSWAM write-out buffer-daily mean and tides 
+
+ real, dimension(:,:,:),allocatable :: udaily, vdaily, tdaily, wdaily
+ real, dimension(:,:)  ,allocatable :: psdaily
+ 
+ real, dimension(:,:,:),allocatable :: u24s, u24c, u12s, u12c, u08s, u08c 
+ real, dimension(:,:,:),allocatable :: v24s, v24c, v12s, v12c, v08s, v08c
+ real, dimension(:,:,:),allocatable :: w24s, w24c, w12s, w12c, w08s, w08c 
+ real, dimension(:,:,:),allocatable :: t24s, t24c, t12s, t12c, t08s, t08c 
+ real, dimension(:,:), allocatable ::  p24s, p24c, p12s, p12c, p08s, p08c  
+ 
 
  public :: fv_nggps_diag_init, fv_nggps_diag, fv_nggps_tavg
 #ifdef use_WRTCOMP
@@ -216,17 +276,15 @@ contains
     kend_tracer(:) = 0
 
     if ( Atm(n)%flagstruct%molecular_diffusion.or.Atm(n)%flagstruct%ufswam_med) then
-         vrange = (/ -830.,  830. /)  !< winds for wam
-         wrange = (/ -300.,  300. /)  !< vertical wind for wam
-         trange = (/  100., 3000. /)  !< temperature for wam
+         vrange = (/ -3000.,  3000. /)  !< winds for wam
+         wrange = (/ -500.,  500. /)  !< vertical wind for ufswam
+         trange = (/  80., 4000. /)  !< temperature for ufswam
+	 psrange = (/ -1000., 110000./)
+	 urange = (/ -900., 900./)	 	 
     else
          vrange = (/ -330.,  330. /)  !< winds
          wrange = (/ -100.,  100. /)  !< vertical wind
-#ifdef MULTI_GASES
-         trange = (/  100., 3000. /)  !< temperature
-#else
-         trange = (/  100.,  350. /)  !< temperature
-#endif
+         trange = (/  100.,  350. /)  !< temperature	 
     endif
 
     if (Atm(n)%flagstruct%write_3d_diags) then
@@ -309,7 +367,311 @@ contains
           kstt_diss = nlevs+1; kend_diss = nlevs+npzo
           nlevs = nlevs + npzo
        endif
+!
 
+!========================================================================================       
+! UFSWAM output for daily means and tidal diagnostics!
+!        daily mean  ids and register/allocate diag_fields
+!
+!========================================================================================    
+       id_uav   = register_diag_field ( trim(file_name), 'u_daily', axes(1:3), Time,       &
+               'udaily_zwind', 'm/s', missing_value=missing_value, range=vrange )  
+	    
+       if (id_uav>0) then
+         allocate ( udaily(isco:ieco,jsco:jeco,npzo) ) 
+         kstt_uav =nlevs+1; kend_uav = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif          
+       id_vav   = register_diag_field ( trim(file_name), 'v_daily', axes(1:3), Time,       &
+               'vdaily_mwind', 'm/s', missing_value=missing_value, range=vrange )
+	       
+       if (id_vav>0) then
+         allocate ( vdaily(isco:ieco,jsco:jeco,npzo) )        
+         kstt_vav =nlevs+1; kend_vav = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+       
+       id_wav   = register_diag_field ( trim(file_name), 'w_daily', axes(1:3), Time,       &
+               'wdaily_wwind', 'm/s', missing_value=missing_value, range=vrange )	       
+       if (id_wav>0) then
+         allocate ( wdaily(isco:ieco,jsco:jeco,npzo) )        
+         kstt_wav =nlevs+1; kend_wav = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+       
+       id_tav   = register_diag_field ( trim(file_name), 't_daily', axes(1:3), Time,       &
+               'tdaily_temp', 'K', missing_value=missing_value, range=trange ) 
+       if (id_tav>0) then
+         allocate ( tdaily(isco:ieco,jsco:jeco,npzo) )          
+         kstt_tav =nlevs+1; kend_tav = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+       	          	       
+!
+! Tidal ids and register/allocate diag_fields
+!=======================================	       
+       id_t24s   = register_diag_field ( trim(file_name), 'td_t24s', axes(1:3), Time,       &
+               'tide24s_temp', 'K', missing_value=missing_value, range=trange )	  
+       if (id_t24s>0) then
+         allocate ( t24s(isco:ieco,jsco:jeco,npzo) )       
+         kstt_t24s =nlevs+1; kend_t24s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	            
+       id_t24c   = register_diag_field ( trim(file_name), 'td_t24c', axes(1:3), Time,       &
+               'tide24c_temp', 'K', missing_value=missing_value, range=trange )		       
+       if (id_t24c>0) then
+         allocate ( t24c(isco:ieco,jsco:jeco,npzo) )            
+         kstt_t24c =nlevs+1; kend_t24c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	
+       id_t12s   = register_diag_field ( trim(file_name), 'td_t12s', axes(1:3), Time,       &
+               'tide12s_temp', 'K', missing_value=missing_value, range=trange )	              
+       if (id_t12s>0) then
+         allocate ( t12s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_t12s =nlevs+1; kend_t12s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       		      
+       id_t12c   = register_diag_field ( trim(file_name), 'td_t12c', axes(1:3), Time,       &
+               'tide12c_temp', 'K', missing_value=missing_value, range=trange )	
+       if (id_t12c>0) then
+         allocate ( t12c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_t12c =nlevs+1; kend_t12c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+       		       	       
+      id_t08s   = register_diag_field ( trim(file_name), 'td_t08s', axes(1:3), Time,       &
+               'tide08s_temp', 'K', missing_value=missing_value, range=trange )	
+       if (id_t08s>0) then
+         allocate ( t08s(isco:ieco,jsco:jeco,npzo) )         
+         kstt_t08s =nlevs+1; kend_t08s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	
+                     
+       id_t08c   = register_diag_field ( trim(file_name), 'td_t08c', axes(1:3), Time,       &
+               'tide08c_temp', 'K', missing_value=missing_value, range=trange )	
+       if (id_t08c>0) then
+         allocate ( t08c(isco:ieco,jsco:jeco,npzo) )          
+         kstt_t08c =nlevs+1; kend_t08c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+	       
+!=======================================	       
+       id_v24s   = register_diag_field ( trim(file_name), 'td_v24s', axes(1:3), Time,       &
+               'tide24s_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v24s>0) then
+         allocate ( v24s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_v24s =nlevs+1; kend_v24s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_v24c   = register_diag_field ( trim(file_name), 'td_v24c', axes(1:3), Time,       &
+               'tide24c_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v24c>0) then
+         allocate ( v24c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_v24c =nlevs+1; kend_v24c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+
+      id_v12s   = register_diag_field ( trim(file_name), 'td_v12s', axes(1:3), Time,       &
+               'tide12s_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v12s>0) then
+         allocate ( v12s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_v12s =nlevs+1; kend_v12s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_v12c   = register_diag_field ( trim(file_name), 'td_v12c', axes(1:3), Time,       &
+               'tide12c_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v12c>0) then
+         allocate ( v12c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_v12c =nlevs+1; kend_v12c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+      id_v08s   = register_diag_field ( trim(file_name), 'td_v08s', axes(1:3), Time,       &
+               'tide08s_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v08s>0) then
+         allocate ( v08s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_v08s =nlevs+1; kend_v08s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_v08c   = register_diag_field ( trim(file_name), 'td_v08c', axes(1:3), Time,       &
+               'tide08c_nswind', 'm/s', missing_value=missing_value, range=vrange )
+       if (id_v08c>0) then
+         allocate ( v08c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_v08c =nlevs+1; kend_v08c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+!=====================================================
+       id_w24s   = register_diag_field ( trim(file_name), 'td_w24s', axes(1:3), Time,       &
+               'tide24s_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w24s>0) then
+         allocate ( w24s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_w24s =nlevs+1; kend_w24s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_w24c   = register_diag_field ( trim(file_name), 'td_w24c', axes(1:3), Time,       &
+               'tide24c_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w24c>0) then
+         allocate ( w24c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_w24c =nlevs+1; kend_w24c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+
+      id_w12s   = register_diag_field ( trim(file_name), 'td_w12s', axes(1:3), Time,       &
+               'tide12s_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w12s>0) then
+         allocate ( w12s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_w12s =nlevs+1; kend_w12s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_w12c   = register_diag_field ( trim(file_name), 'td_w12c', axes(1:3), Time,       &
+               'tide12c_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w12c>0) then
+         allocate ( w12c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_w12c =nlevs+1; kend_w12c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+      id_w08s   = register_diag_field ( trim(file_name), 'td_w08s', axes(1:3), Time,       &
+               'tide08s_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w08s>0) then
+         allocate ( w08s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_w08s =nlevs+1; kend_u08s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_w08c   = register_diag_field ( trim(file_name), 'td_w08c', axes(1:3), Time,       &
+               'tide08c_wzwind', 'm/s', missing_value=missing_value, range=wrange )
+       if (id_w08c>0) then
+         allocate ( w08c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_w08c =nlevs+1; kend_w08c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+!=====================================================
+       id_u24s   = register_diag_field ( trim(file_name), 'td_u24s', axes(1:3), Time,       &
+               'tide24s_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u24s>0) then
+         allocate ( u24s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_u24s =nlevs+1; kend_u24s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_u24c   = register_diag_field ( trim(file_name), 'td_u24c', axes(1:3), Time,       &
+               'tide24c_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u24c>0) then
+         allocate ( u24c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_u24c =nlevs+1; kend_u24c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+
+      id_u12s   = register_diag_field ( trim(file_name), 'td_u12s', axes(1:3), Time,       &
+               'tide12s_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u12s>0) then
+         allocate ( u12s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_u12s =nlevs+1; kend_u12s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_u12c   = register_diag_field ( trim(file_name), 'td_u12c', axes(1:3), Time,       &
+               'tide12c_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u12c>0) then
+         allocate ( u12c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_u12c =nlevs+1; kend_u12c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+      id_u08s   = register_diag_field ( trim(file_name), 'td_u08s', axes(1:3), Time,       &
+               'tide08s_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u08s>0) then
+         allocate ( u08s(isco:ieco,jsco:jeco,npzo) )        
+         kstt_u08s =nlevs+1; kend_u08s = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif	       	       
+       id_u08c   = register_diag_field ( trim(file_name), 'td_u08c', axes(1:3), Time,       &
+               'tide08c_ewwind', 'm/s', missing_value=missing_value, range=urange )
+       if (id_u08c>0) then
+         allocate ( u08c(isco:ieco,jsco:jeco,npzo) )           
+         kstt_u08c =nlevs+1; kend_u08c = nlevs+npzo
+         nlevs = nlevs + npzo
+       endif
+!========================pressure===============================================================
+
+       id_ps24s   = register_diag_field ( trim(file_name), 'td_ps24s', axes(1:2), Time,       &
+               'tide24s_press', 'pa', missing_value=missing_value )
+	if ( is_master() ) write(*,*) 'id_ps24s-check', id_ps24s     
+	if( id_ps24s > 0) then
+          kstt_ps24s = nlevs+1; kend_ps24s = nlevs+1
+          nlevs = nlevs + 1
+          allocate(p24s(isco:ieco,jsco:jeco))
+       endif       
+       	       
+       id_ps24c   = register_diag_field ( trim(file_name), 'td_ps24c', axes(1:2), Time,       &
+               'tide24c_press', 'pa', missing_value=missing_value )
+       if (id_ps24c>0) then
+       kstt_ps24c = nlevs+1; kend_ps24c = nlevs+1
+          nlevs = nlevs + 1
+         allocate ( p24c(isco:ieco,jsco:jeco) )           
+
+       endif
+
+      id_ps12s   = register_diag_field ( trim(file_name), 'td_ps12s', axes(1:2), Time,       &
+               'tide12s_press', 'pa', missing_value=missing_value )
+       if (id_ps12s>0) then
+       kstt_ps12s = nlevs+1; kend_ps12s = nlevs+1
+          nlevs = nlevs + 1
+         allocate ( p12s(isco:ieco,jsco:jeco) )        
+       endif	       	       
+       id_ps12c   = register_diag_field ( trim(file_name), 'td_ps12c', axes(1:2), Time,       &
+               'tide12c_press', 'pa', missing_value=missing_value )
+       if (id_ps12c>0) then
+       kstt_ps12c = nlevs+1; kend_ps12c = nlevs+1
+          nlevs = nlevs + 1
+         allocate ( p12c(isco:ieco,jsco:jeco) )           
+
+       endif
+      id_ps08s   = register_diag_field ( trim(file_name), 'td_ps08s', axes(1:2), Time,       &
+               'tide08s_press', 'pa', missing_value=missing_value)
+       if (id_ps08s>0) then
+       kstt_ps08s = nlevs+1; kend_ps08s = nlevs+1
+          nlevs = nlevs + 1
+         allocate ( p08s(isco:ieco,jsco:jeco) )        
+ 
+       endif	       	       
+       id_ps08c   = register_diag_field ( trim(file_name), 'td_ps08c', axes(1:2), Time,       &
+               'tide08c_press', 'pa', missing_value=missing_value )
+       if (id_ps08c>0) then
+       kstt_ps08c = nlevs+1; kend_ps08c = nlevs+1
+          nlevs = nlevs + 1
+         allocate ( p08c(isco:ieco,jsco:jeco) )           
+
+       endif
+       id_psav = register_diag_field ( trim(file_name), 'ps_daily', axes(1:2), Time,    &
+           'daily surface pressure', 'pa',  missing_value=missing_value )
+       if( id_psav > 0) then
+          kstt_psav = nlevs+1; kend_psav = nlevs+1
+          nlevs = nlevs + 1
+          allocate(psdaily(isco:ieco,jsco:jeco))
+       endif       
+!=============================================================================================
+!  UFSWAM tides and daily mean above       
+!=============================================================================================      
+!       
+!ufswam_swa density
+!      
+!--- diagnostic output for density: air density kg/m3
+        id_dens = register_diag_field ( trim(file_name), 'wdens', axes(1:3), Time,    &
+            'air density', 'none', missing_value=missing_value, range=skrange )
+       if (id_dens>0) then
+          kstt_dens = nlevs+1; kend_dens = nlevs+npzo
+          nlevs = nlevs + npzo
+       endif
+!--- diagnostic output for density: air density kg/m3       
+        id_dhyd = register_diag_field ( trim(file_name), 'wdhyd', axes(1:3), Time,    &
+            'air hyd-dens', 'none', missing_value=missing_value, range=skrange )
+       if (id_dens>0) then
+          kstt_dhyd = nlevs+1; kend_dens = nlevs+npzo
+          nlevs = nlevs + npzo
+       endif       
+!--- diagnostic output for hydrostat height: height im m
+        id_zhyd = register_diag_field ( trim(file_name), 'wzhyd', axes(1:3), Time,    &
+            'hydro-height', 'none', missing_value=missing_value, range=skrange )
+       if (id_zhyd>0) then
+          kstt_zhyd = nlevs+1; kend_zhyd = nlevs+npzo
+          nlevs = nlevs + npzo
+       endif     
 !--------------------
 ! Tracer diagnostics:
 !--------------------
@@ -576,6 +938,106 @@ contains
 
     !--- TEMPERATURE
     if(id_pt   > 0) call store_data(id_pt, Atm(n)%pt(isco:ieco,jsco:jeco,:), Time, kstt_pt, kend_pt)
+
+
+    ! UFSWAM Tides    
+!--- daily mean and tides    
+    if(id_tav   > 0) call store_data(id_tav, tdaily(isco:ieco,jsco:jeco,:), Time, kstt_tav, kend_tav)
+    if(id_uav   > 0) call store_data(id_uav, udaily(isco:ieco,jsco:jeco,:), Time, kstt_uav, kend_uav)    
+    if(id_psav  > 0) call store_data(id_psav,psdaily(isco:ieco,jsco:jeco), Time, kstt_psav, kend_psav)    
+     if(id_t24s   > 0  .and. id_t24c > 0)  then       
+	call store_data(id_t24s, t24s(isco:ieco,jsco:jeco,:), Time, kstt_t24s, kend_t24s) 
+	call store_data(id_t24c, t24c(isco:ieco,jsco:jeco,:), Time, kstt_t24c, kend_t24c)  	
+     endif
+    if(id_t12s   > 0  .and. id_t12c > 0)  then       
+	call store_data(id_t12s, t12s(isco:ieco,jsco:jeco,:), Time, kstt_t12s, kend_t12s) 
+	call store_data(id_t12c, t12c(isco:ieco,jsco:jeco,:), Time, kstt_t12c, kend_t12c)  	
+     endif     
+     
+    if(id_t08s   > 0  .and. id_t08c > 0)  then     
+        call store_data(id_t08s  ,t08s(isco:ieco,jsco:jeco,:), Time, kstt_t08s, kend_t08s)
+	call store_data(id_t08c  ,t08c(isco:ieco,jsco:jeco,:), Time, kstt_t08c, kend_t08c)    
+     endif   
+       	 	      
+!============
+    if(id_v24s   > 0  .and. id_v24c > 0)  then     
+	call store_data(id_v24s, v24s(isco:ieco,jsco:jeco,:), Time, kstt_v24s, kend_v24s) 
+	call store_data(id_v24c, v24c(isco:ieco,jsco:jeco,:), Time, kstt_v24c, kend_v24c) 
+	   if ( is_master() ) write(*,*) ' send-data V24-tides nggps +++ '		
+    endif   	
+    if(id_v12s   > 0  .and. id_v12c > 0)  then     
+	call store_data(id_v12s, v12s(isco:ieco,jsco:jeco,:), Time, kstt_v12s, kend_v12s) 
+	call store_data(id_v12c, v12c(isco:ieco,jsco:jeco,:), Time, kstt_v12c, kend_v12c) 
+	   if ( is_master() ) write(*,*) ' send-data V12-tides nggps +++ '		
+    endif   	
+    if(id_v08s   > 0  .and. id_v08c > 0)  then     
+	call store_data(id_v08s, v08s(isco:ieco,jsco:jeco,:), Time, kstt_v08s, kend_v08s) 
+	call store_data(id_v08c, v08c(isco:ieco,jsco:jeco,:), Time, kstt_v08c, kend_v08c) 
+	   if ( is_master() ) write(*,*) ' send-data V08-tides nggps +++ '		
+    endif   	
+!============
+!============
+    if(id_u24s   > 0  .and. id_u24c > 0)  then     
+	call store_data(id_u24s, u24s(isco:ieco,jsco:jeco,:), Time, kstt_u24s, kend_u24s) 
+	call store_data(id_u24c, u24c(isco:ieco,jsco:jeco,:), Time, kstt_u24c, kend_u24c) 
+	   if ( is_master() ) write(*,*) ' send-data U24-tides nggps +++ '		
+    endif   	
+    if(id_u12s   > 0  .and. id_u12c > 0)  then     
+	call store_data(id_u12s, u12s(isco:ieco,jsco:jeco,:), Time, kstt_u12s, kend_u12s) 
+	call store_data(id_u12c, u12c(isco:ieco,jsco:jeco,:), Time, kstt_u12c, kend_u12c) 
+	   if ( is_master() ) write(*,*) ' send-data U12-tides nggps +++ '		
+    endif   	
+    if(id_u08s   > 0  .and. id_u08c > 0)  then     
+	call store_data(id_u08s, u08s(isco:ieco,jsco:jeco,:), Time, kstt_u08s, kend_u08s) 
+	call store_data(id_u08c, u08c(isco:ieco,jsco:jeco,:), Time, kstt_u08c, kend_u08c) 
+	   if ( is_master() ) write(*,*) ' send-data U08-tides nggps +++ '		
+    endif   	
+!============
+!============
+    if(id_w24s   > 0  .and. id_w24c > 0)  then     
+	call store_data(id_w24s, w24s(isco:ieco,jsco:jeco,:), Time, kstt_w24s, kend_w24s) 
+	call store_data(id_w24c, w24c(isco:ieco,jsco:jeco,:), Time, kstt_w24c, kend_w24c) 
+	   if ( is_master() ) write(*,*) ' send-data W24-tides nggps +++ '		
+    endif   	
+    if(id_w12s   > 0  .and. id_w12c > 0)  then     
+	call store_data(id_w12s, w12s(isco:ieco,jsco:jeco,:), Time, kstt_w12s, kend_w12s) 
+	call store_data(id_w12c, w12c(isco:ieco,jsco:jeco,:), Time, kstt_w12c, kend_w12c) 
+	   if ( is_master() ) write(*,*) ' send-data W12-tides nggps +++ '		
+    endif   	
+    if(id_w08s   > 0  .and. id_w08c > 0)  then     
+	call store_data(id_w08s, w08s(isco:ieco,jsco:jeco,:), Time, kstt_w08s, kend_w08s) 
+	call store_data(id_w08c, w08c(isco:ieco,jsco:jeco,:), Time, kstt_w08c, kend_w08c) 
+	   if ( is_master() ) write(*,*) ' send-data W08-tides nggps +++ '		
+    endif   	
+!============
+   if(id_ps24s   > 0  .and. id_ps24c > 0)  then     
+	call store_data(id_ps24s, p24s(isco:ieco,jsco:jeco), Time, kstt_ps24s, kend_ps24s) 
+	call store_data(id_ps24c, p24c(isco:ieco,jsco:jeco), Time, kstt_ps24c, kend_ps24c) 
+	   if ( is_master() ) write(*,*) ' send-data PS24-tides nggps +++ '		
+    endif   	
+    if(id_ps12s   > 0  .and. id_ps12c > 0)  then     
+	call store_data(id_ps12s, p12s(isco:ieco,jsco:jeco), Time, kstt_ps12s, kend_ps12s) 
+	call store_data(id_ps12c, p12c(isco:ieco,jsco:jeco), Time, kstt_ps12c, kend_ps12c) 
+	   if ( is_master() ) write(*,*) ' send-data PS12-tides nggps +++ '		
+    endif   	
+    if(id_ps08s   > 0  .and. id_ps08c > 0)  then     
+	call store_data(id_ps08s, p08s(isco:ieco,jsco:jeco), Time, kstt_ps08s, kend_ps08s) 
+	call store_data(id_ps08c, p08c(isco:ieco,jsco:jeco), Time, kstt_ps08c, kend_ps08c) 
+	   if ( is_master() ) write(*,*) ' send-data PS08-tides nggps +++ '		
+    endif   	
+!============!--- daily mean and tides  
+
+! ufswam_swa:   call store_data(id_dens/id_dhyd/id_zhyd
+    !--- density
+    if(id_dens   > 0) then
+       call store_data(id_dens, Atm(n)%wam_dens(isco:ieco,jsco:jeco,:), Time, kstt_dens, kend_dens)
+    endif
+    !--- hyd-density
+    if(id_dhyd   > 0) then
+       call store_data(id_dhyd, Atm(n)%wam_dhyd(isco:ieco,jsco:jeco,:), Time, kstt_dens, kend_dens)
+    endif    
+    !--- hydrostatic height
+    if(id_zhyd   > 0) call store_data(id_zhyd, Atm(n)%wam_zhyd(isco:ieco,jsco:jeco,:), Time, kstt_zhyd, kend_zhyd)
 
     !--- TRACERS
     do itrac=1, ncnsto
@@ -883,6 +1345,176 @@ contains
     real, save :: ucf1 = 1000., ucf2 = 1.
     real :: avg_max_length
     real,dimension(:,:,:),allocatable :: vort
+!
+! UFSWAM tidal diag
+!  
+    real  :: rhour, t24_sin, t24_cos, t12_sin, t12_cos, t08_sin, t08_cos
+    
+    real, parameter :: pi2 = 8*atan(1.0)    
+    real, parameter :: tdp_24 = pi2/24.,    tdp_12 = pi2/12.,   tdp_08 = pi2/8.
+    real  :: fdaily, fdaily2  
+          
+!----------------------------- tidal and daily mean diag
+
+    if(id_tav > 0 ) then 
+    
+        n  = 1                 ! maxval(Atm(n)%pt....
+!if ( is_master() ) write(*,*) 'Atm(n)%pt_maxmin', maxval(Atm(n)%pt(isco:ieco,jsco:jeco,:))
+	
+        if ( is_master() ) write(*,*) 'first_call', first_call  
+    
+       if (first_call) then
+         call get_time (Time_step_atmos, seconds,  days)
+!         call get_time (fv_time, seconds,  days)
+         first_time=seconds
+         first_call=.false.
+         kdtt=0	 
+       endif 
+!        if ( is_master() ) write(*,*) 'seconds_before=',seconds
+!	 if ( is_master() ) write(*,*) 'days_before=',days
+! 
+       nsteps_per_reset = nint(avg_max_length/first_time)
+       
+       fdaily = 1./nsteps_per_reset
+       fdaily2 = 2.*fdaily
+
+!       if ( is_master() ) write(*,*) 'avg_m_l=',avg_max_length
+!       if ( is_master() ) write(*,*) 'first_time=',first_time
+!       if ( is_master() ) write(*,*) 'kdtt,nsteps_per_reset=',kdtt,nsteps_per_reset
+
+       if(mod(kdtt, nsteps_per_reset)==0)then
+       
+         if ( is_master() ) write(*,*) 'mod(kdtt,nsteps_per_reset)',mod(kdtt,nsteps_per_reset) 
+            do j=jsco,jeco
+              do i=isco,ieco		    
+                   if (id_uav > 0)  udaily(i,j,:)=  0.
+                   if (id_vav > 0)  vdaily(i,j,:)= 0.
+                   if (id_tav > 0)  tdaily(i,j,:)= 0.
+                   if (id_wav > 0)  wdaily(i,j,:)= 0.
+                   if (id_psav > 0)  psdaily(i,j)= 0.
+                   if (id_t24s > 0)  t24s(i,j,:)= 0.
+                   if (id_t24c > 0)  t24c(i,j,:)= 0.
+		   
+                   if (id_v24s > 0)  v24s(i,j,:)= 0.
+                   if (id_v24c > 0)  v24c(i,j,:)= 0.
+                   if (id_t12s > 0)  t12s(i,j,:)= 0.
+                   if (id_t12c > 0)  t12c(i,j,:)= 0.
+		   
+                   if (id_t08s > 0)  t08s(i,j,:)= 0.
+                   if (id_t08c > 0)  t08c(i,j,:)= 0.
+		   if (id_v12s > 0)  v12s(i,j,:)= 0.
+                   if (id_v12c > 0)  v12c(i,j,:)= 0.
+		   
+                   if (id_v08s > 0)  v08s(i,j,:)= 0.
+                   if (id_v08c > 0)  v08c(i,j,:)= 0.
+!========================
+		   if (id_u24s > 0)  u24s(i,j,:)= 0.
+                   if (id_u24c > 0)  u24c(i,j,:)= 0
+                   if (id_u12s > 0)  u12s(i,j,:)= 0.
+                   if (id_u12c > 0)  u12c(i,j,:)= 0.
+		   if (id_u08s > 0)  u08s(i,j,:)= 0.
+                   if (id_u08c > 0)  u08c(i,j,:)= 0.
+!==============		   
+                   if (id_w24s > 0)  w24s(i,j,:)= 0.
+                   if (id_w24c > 0)  w24c(i,j,:)= 0.
+                   if (id_w12s > 0)  w12s(i,j,:)= 0.
+                   if (id_w12c > 0)  w12c(i,j,:)= 0.
+                   if (id_w08s > 0)  w08s(i,j,:)= 0.
+                   if (id_w08c > 0)  w08c(i,j,:)= 0.
+!===================		   
+                   if (id_ps24s > 0)  p24s(i,j)= 0.
+                   if (id_ps24c > 0)  p24c(i,j)= 0.
+                   if (id_ps12s > 0)  p12s(i,j)= 0.
+                   if (id_ps12c > 0)  p12c(i,j)= 0.
+                   if (id_ps08s > 0)  p08s(i,j)= 0.
+                   if (id_ps08c > 0)  p08c(i,j)= 0.		   
+	       enddo
+            enddo
+	    
+       endif
+
+!compute
+!----  daily mean ---------------------------------------------------
+!     if ( is_master() ) write(*,*) 'maxtdaily=', maxval(tdaily(isco:ieco,jsco:jeco,:))
+!     if ( is_master() ) write(*,*) 'fdaily=',fdaily 
+!     if ( is_master() ) write(*,*) 'Atm(n)%pt_maxmin', maxval(Atm(n)%pt(isco:ieco,jsco:jeco,:)), &
+!     minval(Atm(n)%pt(isco:ieco,jsco:jeco,:))
+     
+     tdaily(isco:ieco,jsco:jeco,:) = tdaily(isco:ieco,jsco:jeco,:) + fdaily*Atm(n)%pt(isco:ieco,jsco:jeco,:) 
+     vdaily(isco:ieco,jsco:jeco,:) = vdaily(isco:ieco,jsco:jeco,:) + fdaily*Atm(n)%va(isco:ieco,jsco:jeco,:)
+     udaily(isco:ieco,jsco:jeco,:) = udaily(isco:ieco,jsco:jeco,:) + fdaily*Atm(n)%ua(isco:ieco,jsco:jeco,:) 
+     wdaily(isco:ieco,jsco:jeco,:) = wdaily(isco:ieco,jsco:jeco,:) + fdaily*Atm(n)%w(isco:ieco,jsco:jeco,:)      
+     psdaily(isco:ieco,jsco:jeco) = psdaily(isco:ieco,jsco:jeco) + fdaily*Atm(n)%ps(isco:ieco,jsco:jeco) 
+      
+      call get_time (fv_time, seconds,  days) 
+
+!      if ( is_master() ) write(*,*) 'fv_time=', fv_time
+!      if ( is_master() ) write(*,*) ' days ',  days
+!      if ( is_master() ) write(*,*) ' seconds ',  seconds  
+   
+         rhour = seconds*1./3600.
+	t24_sin = sin(tdp_24*rhour)*fdaily2
+	t24_cos = cos(tdp_24*rhour)*fdaily2
+	t12_sin = sin(tdp_12*rhour)*fdaily2
+	t12_cos = cos(tdp_12*rhour)*fdaily2
+	t08_sin = sin(tdp_08*rhour)*fdaily2
+	t08_cos=  cos(tdp_08*rhour)*fdaily2 
+!	if ( is_master() ) write(*,*) ' tide-rhour ', rhour
+
+     	   t24s(isco:ieco,jsco:jeco,:) =  t24s(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t24_sin
+	   t24c(isco:ieco,jsco:jeco,:) =  t24c(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t24_cos
+	   	
+           t12s(isco:ieco,jsco:jeco,:) =  t12s(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t12_sin
+	   t12c(isco:ieco,jsco:jeco,:) =  t12c(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t12_cos
+	   
+	   t08s(isco:ieco,jsco:jeco,:) =  t08s(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t08_sin	   
+	   t08c(isco:ieco,jsco:jeco,:) =  t08c(isco:ieco,jsco:jeco,:)+Atm(n)%pt(isco:ieco,jsco:jeco,:)*t08_cos
+
+    	   v24s(isco:ieco,jsco:jeco,:) =  v24s(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t24_sin
+	   v24c(isco:ieco,jsco:jeco,:) =  v24c(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t24_cos
+	   
+	   v12s(isco:ieco,jsco:jeco,:) =  v12s(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t12_sin	  
+	   v12c(isco:ieco,jsco:jeco,:) =  v12c(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t12_cos
+	   
+	   v08s(isco:ieco,jsco:jeco,:) =  v08s(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t08_sin	   
+	   v08c(isco:ieco,jsco:jeco,:) =  v08c(isco:ieco,jsco:jeco,:)+Atm(n)%va(isco:ieco,jsco:jeco,:)*t08_cos
+	   
+	   u24s(isco:ieco,jsco:jeco,:) =  u24s(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t24_sin
+	   u24c(isco:ieco,jsco:jeco,:) =  u24c(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t24_cos
+	   u12s(isco:ieco,jsco:jeco,:) =  u12s(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t12_sin
+	   u12c(isco:ieco,jsco:jeco,:) =  u12c(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t12_cos
+	   
+	   u08s(isco:ieco,jsco:jeco,:) =  u08s(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t08_sin	   
+	   u08c(isco:ieco,jsco:jeco,:) =  u08c(isco:ieco,jsco:jeco,:)+Atm(n)%ua(isco:ieco,jsco:jeco,:)*t08_cos
+	   
+	   w24s(isco:ieco,jsco:jeco,:) =  w24s(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t24_sin
+	   w24c(isco:ieco,jsco:jeco,:) =  w24c(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t24_cos
+	   w12s(isco:ieco,jsco:jeco,:) =  w12s(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t12_sin
+	   w12c(isco:ieco,jsco:jeco,:) =  w12c(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t12_cos
+	   
+	   w08s(isco:ieco,jsco:jeco,:) =  w08s(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t08_sin	   
+	   w08c(isco:ieco,jsco:jeco,:) =  w08c(isco:ieco,jsco:jeco,:)+Atm(n)%w(isco:ieco,jsco:jeco,:)*t08_cos	
+	      
+!           if ( is_master() ) write(*,*) ' p24s,ps ', maxval(p24s),maxval(Atm(n)%ps(isco:ieco,jsco:jeco)), &
+!	   minval(Atm(n)%ps(isco:ieco,jsco:jeco))
+
+	   p24s(isco:ieco,jsco:jeco) =  p24s(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t24_sin
+	   p24c(isco:ieco,jsco:jeco) =  p24c(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t24_cos
+	   p12s(isco:ieco,jsco:jeco) =  p12s(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t12_sin
+	   p12c(isco:ieco,jsco:jeco) =  p12c(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t12_cos
+	   
+	   p08s(isco:ieco,jsco:jeco) =  p08s(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t08_sin	   
+	   p08c(isco:ieco,jsco:jeco) =  p08c(isco:ieco,jsco:jeco)+Atm(n)%ps(isco:ieco,jsco:jeco)*t08_cos		!============ tides and daily mean ==================================== 
+	       
+    endif          ! if(id_tav > 0
+    
+        kdtt=kdtt+1
+   
+    return
+!
+! Below GFS/UFS diag for hourly fields: vorticity/tracers outsid the UFSWAM scope
+!    
+       
     n = 1
     ngc = Atm(n)%ng
     nq = size (Atm(n)%q,4)
@@ -1414,7 +2046,230 @@ contains
           axes(1:3), fcst_grid, kstt_delp,kend_delp, dyn_bundle, output_file, rcd=rc)
      if(rc==0)  num_field_dyn=num_field_dyn+1
    endif
+!------------------------   
+! UFSWAM tides-daily mean
 !
+   if( id_tav > 0) then
+     call find_outputname(trim(file_name),'t_daily',output_name)
+     call add_field_to_bundle(trim(output_name),'tdaily_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_tav,kend_tav, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_uav > 0) then
+     call find_outputname(trim(file_name),'u_daily',output_name)
+     call add_field_to_bundle(trim(output_name),'udaily_zwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_uav,kend_uav, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif  
+!===============
+   if( id_t24s > 0) then   
+     call find_outputname(trim(file_name),'td_t24s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24s_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t24s,kend_t24s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_t24c > 0) then   
+     call find_outputname(trim(file_name),'td_t24c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24c_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t24c,kend_t24c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_t12s > 0) then   
+     call find_outputname(trim(file_name),'td_t12s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12s_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t12s,kend_t12s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_t12c > 0) then   
+     call find_outputname(trim(file_name),'td_t12c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12c_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t12c,kend_t12c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+    if( id_t08s > 0) then   
+     call find_outputname(trim(file_name),'td_t08s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08s_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t08s,kend_t08s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_t08c > 0) then   
+     call find_outputname(trim(file_name),'td_t08c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08c_temp', 'K', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_t08c,kend_t08c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif  
+!================
+   if( id_v24s > 0) then   
+     call find_outputname(trim(file_name),'td_v24s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24s_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v24s,kend_v24s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_v24c > 0) then   
+     call find_outputname(trim(file_name),'td_v24c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24c_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v24c,kend_v24c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_v12s > 0) then   
+     call find_outputname(trim(file_name),'td_v12s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12s_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v12s,kend_v12s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_v12c > 0) then   
+     call find_outputname(trim(file_name),'td_v12c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12c_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v12c,kend_v12c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_v08s > 0) then   
+     call find_outputname(trim(file_name),'td_v08s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08s_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v08s,kend_v08s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_v08c > 0) then   
+     call find_outputname(trim(file_name),'td_v08c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08c_nswind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_v08c,kend_v08c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif       
+!========   
+   
+   if( id_u24s > 0) then   
+     call find_outputname(trim(file_name),'td_u24s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24s_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u24s,kend_u24s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_u24c > 0) then   
+     call find_outputname(trim(file_name),'td_u24c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24c_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u24c,kend_u24c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_u12s > 0) then   
+     call find_outputname(trim(file_name),'td_u12s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12s_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u12s,kend_u12s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_u12c > 0) then   
+     call find_outputname(trim(file_name),'td_u12c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12c_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u12c,kend_u12c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_u08s > 0) then   
+     call find_outputname(trim(file_name),'td_u08s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08s_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u08s,kend_u08s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_u08c > 0) then   
+     call find_outputname(trim(file_name),'td_u08c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08c_ewwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_u08c,kend_u08c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif       
+!========   
+   if( id_w24s > 0) then   
+     call find_outputname(trim(file_name),'td_w24s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24s_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w24s,kend_w24s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_w24c > 0) then   
+     call find_outputname(trim(file_name),'td_w24c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24c_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w24c,kend_w24c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_w12s > 0) then   
+     call find_outputname(trim(file_name),'td_w12s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12s_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w12s,kend_w12s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_w12c > 0) then   
+     call find_outputname(trim(file_name),'td_w12c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12c_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w12c,kend_w12c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_w08s > 0) then   
+     call find_outputname(trim(file_name),'td_w08s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08s_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w08s,kend_w08s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_w08c > 0) then   
+     call find_outputname(trim(file_name),'td_w08c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08c_wzwind', 'm/s', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_w08c,kend_w08c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif       
+!========         
+   if( id_ps24s > 0) then   
+     call find_outputname(trim(file_name),'td_ps24s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24s_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps24s,kend_ps24s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_ps24c > 0) then   
+     call find_outputname(trim(file_name),'td_ps24c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide24c_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps24c,kend_ps24c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_ps12s > 0) then   
+     call find_outputname(trim(file_name),'td_ps12s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12s_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps12s,kend_ps12s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_ps12c > 0) then   
+     call find_outputname(trim(file_name),'td_ps12c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide12c_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps12c,kend_ps12c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif 
+   if( id_ps08s > 0) then   
+     call find_outputname(trim(file_name),'td_ps08s',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08s_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps08s,kend_ps08s, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif
+   if( id_ps08c > 0) then   
+     call find_outputname(trim(file_name),'td_ps08c',output_name)
+     call add_field_to_bundle(trim(output_name),'tide08c_press', 'Pa', "time: aver",   &
+          axes(1:3), fcst_grid, kstt_ps08c,kend_ps08c, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif       
+!========          
+! ufswam_swa
+    if( id_zhyd > 0) then
+     call find_outputname(trim(file_name),'wzhyd',output_name)
+     call add_field_to_bundle(trim(output_name),'hydro-height', 'm', "time: point",   &
+          axes(1:3), fcst_grid, kstt_zhyd,kend_zhyd, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif  
+!
+   if( id_dhyd > 0) then
+     call find_outputname(trim(file_name),'wdhyd',output_name)
+     call add_field_to_bundle(trim(output_name),'air hyd-dens', 'kg/m3', "time: point",   &
+          axes(1:3), fcst_grid, kstt_dens,kend_dens, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif  
+!   
+   if( id_dens > 0) then
+     call find_outputname(trim(file_name),'wdens',output_name)
+     call add_field_to_bundle(trim(output_name),'air density', 'kg/m3', "time: point",   &
+          axes(1:3), fcst_grid, kstt_dens,kend_dens, dyn_bundle, output_file, rcd=rc)
+     if(rc==0)  num_field_dyn=num_field_dyn+1
+   endif        
+!========   
 ! tracers
    do i=1, ncnsto
      call get_tracer_names ( MODEL_ATMOS, i, tname, tlongname, tunits )
