@@ -190,7 +190,8 @@ contains
                         ps, pe, pk, peln, pkz, phis, q_con, omga, ua, va, uc, vc,     &
                         ak, bk, mfx, mfy, cx, cy, ze0, hybrid_z,                      &
                         gridstruct, flagstruct, neststruct, idiag, bd,                &
-                        parent_grid, domain, diss_est, inline_mp, grav_var_int, grav_var)
+                        parent_grid, domain, diss_est, inline_mp, &
+			grav_var_int, grav_var, wam_dens, wam_dhyd, wam_zhyd)
 
     use mpp_mod,           only: FATAL, mpp_error
     use ccpp_static_api,   only: ccpp_physics_timestep_init,    &
@@ -233,7 +234,7 @@ contains
     real, intent(inout) ::  ze0(bd%is:, bd%js: ,1:) !< height at edges (m); non-hydrostatic
     real, intent(inout), dimension(bd%isd:bd%ied  ,bd%jsd:bd%jed,npz) :: diss_est! diffusion estimate for SKEB
 ! ze0 no longer used
-
+    real, intent(inout), dimension(bd%isd:bd%ied  ,bd%jsd:bd%jed,npz) :: wam_dens, wam_dhyd, wam_zhyd
 !-----------------------------------------------------------------------
 ! Auxilliary pressure arrays:
 ! The 5 vars below can be re-computed from delp and ptop.
@@ -286,8 +287,8 @@ contains
       
       real, dimension(bd%is:bd%ie,bd%js:bd%je,npz) :: rdg
       real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz+1) :: rad_int
-      real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz)   :: daf_a, wam_dens
-      real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz)   :: wam_dhyd, wam_zhyd 
+      real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz)   :: daf_a
+!!!      real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed,npz)   :: wam_dhyd, wam_zhyd 
        real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed)      :: daf_fcos       
 #ifdef MULTI_GASES
       real, allocatable :: kapad(:,:,:)

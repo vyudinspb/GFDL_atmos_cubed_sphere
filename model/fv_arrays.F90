@@ -1270,8 +1270,13 @@ module fv_arrays_mod
     real, _ALLOCATABLE ::  delz(:,:,:)  _NULL  !< layer thickness (meters)
     real, _ALLOCATABLE ::   ze0(:,:,:)  _NULL  !< height at layer edges for remapping
     real, _ALLOCATABLE ::  q_con(:,:,:) _NULL  !< total condensates
-    real, _ALLOCATABLE :: wdens(:,:,:)  _NULL  !< cell center WAM air density (kg/m3)
-    real, _ALLOCATABLE :: wzhyd(:,:,:)  _NULL  !< cell center WAM hydro-height var MW/Grav (meter)    
+
+!----------------------
+! SW Application (SWA) Output of UFSWAM for ufswam_swa=.T.
+!---------------------------------------------------------------------- 
+    real, _ALLOCATABLE :: wam_dens(:,:,:)  _NULL  !< cell center WAM air density (kg/m3)
+    real, _ALLOCATABLE :: wam_dhyd(:,:,:)  _NULL  !< cell center WAM hydrostatic density
+    real, _ALLOCATABLE :: wam_zhyd(:,:,:)  _NULL  !< cell center WAM hydrostatic heigt (meters)          
 !-----------------------------------------------------------------------
 ! Auxilliary pressure arrays:
 ! The 5 vars below can be re-computed from delp and ptop.
@@ -1533,9 +1538,11 @@ contains
     allocate ( Atm%ts(is:ie,js:je) )
     allocate ( Atm%phis(isd:ied  ,jsd:jed  ) )
     allocate ( Atm%omga(isd:ied  ,jsd:jed  ,npz) ); Atm%omga=0.
-! WAM density/zh    
-    allocate ( Atm%wdens(isd:ied  ,jsd:jed  ,npz) )    
-    allocate ( Atm%wzhyd(isd:ied  ,jsd:jed  ,npz) ) 
+    
+! UFSWAM_SWA: WAM densities & z_hydrostatic    
+    allocate ( Atm%wam_dens(isd:ied  ,jsd:jed  ,npz) ) 
+    allocate ( Atm%wam_dhyd(isd:ied  ,jsd:jed  ,npz) )        
+    allocate ( Atm%wam_zhyd(isd:ied  ,jsd:jed  ,npz) ) 
       
     allocate (   Atm%ua(isd:ied  ,jsd:jed  ,npz) )
     allocate (   Atm%va(isd:ied  ,jsd:jed  ,npz) )
@@ -1592,8 +1599,9 @@ contains
                 Atm%pt(i,j,k) = real_big
               Atm%delp(i,j,k) = real_big
 	      
-              Atm%wdens(i,j,k) = real_big	      
-              Atm%wzhyd(i,j,k) = real_big
+              Atm%wam_dens(i,j,k) = real_big
+              Atm%wam_dhyd(i,j,k) = real_big	      	      
+              Atm%wam_zhyd(i,j,k) = real_big
 	      	      
            enddo
         enddo
@@ -1927,8 +1935,9 @@ contains
     deallocate ( Atm%ze0   )
     deallocate ( Atm%q_con )
     
-    deallocate ( Atm%wdens )    
-    deallocate ( Atm%wzhyd )   
+    deallocate ( Atm%wam_dens ) 
+    deallocate ( Atm%wam_dhyd )        
+    deallocate ( Atm%wam_zhyd )   
     deallocate ( Atm%gridstruct% area )   ! Cell Centered
     deallocate ( Atm%gridstruct%rarea )   ! Cell Centered
 
