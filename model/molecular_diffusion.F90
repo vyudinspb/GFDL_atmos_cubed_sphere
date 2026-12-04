@@ -47,16 +47,18 @@ module molecular_diffusion_mod
 ! </table>
 
       use constants_mod,      only: rdgas, cp_air
-      use fv_mp_mod,          only: is_master, mp_reduce_max
       use mpp_mod,            only: FATAL, mpp_error, stdlog, input_nml_file
       use fms_mod,            only: check_nml_error, open_namelist_file, close_file
+      
       use fv_grid_utils_mod,  only: g_sum, cubed_to_latlon, update_dwinds_phys
       use mpp_domains_mod,    only: domain2d
+      use mpp_domains_mod,    only: CGRID_NE, DGRID_NE, mpp_get_boundary, mpp_update_domains  
+          
       use fv_arrays_mod,      only: fv_grid_type, fv_grid_bounds_type, fv_flags_type
-      use fv_mp_mod,          only: is_master
+      use fv_mp_mod,          only: is_master, mp_reduce_max
       use fv_mp_mod,          only: start_group_halo_update, complete_group_halo_update
       use fv_mp_mod,          only: group_halo_update_type
-      use mpp_domains_mod,    only: CGRID_NE, DGRID_NE, mpp_get_boundary, mpp_update_domains
+
       use fv_timing_mod,      only: timing_on, timing_off
       use tp_core_mod,        only: copy_corners, &
                               deln_flux_explm, deln_flux_explm_udvd
@@ -75,15 +77,22 @@ module molecular_diffusion_mod
       real    :: tau_visc, tau_cond, tau_diff
       real    :: md_consv_te
       logical :: md_subcycle 
-      logical :: md_helium  
+      logical :: md_helium      
+      logical :: md_knlimit = .true.  
       logical :: con_adj = .false.
                      
       real, parameter:: Runiv = 8314.4598 
       real, parameter:: amo=15.9994, amo2=31.9999, amo3=47.9982     !g/mol
       real, parameter::              amn2=28.013,  amh2o=18.0154    !g/mol
+      real, parameter:: amhe = 4.0026
 !< muo3 and muh2o are not precise, correct later
       real, parameter:: muo=3.9e-7, muo2=4.03e-7,  muo3=4.03e-7     !kg/m/s
       real, parameter::             mun2=3.43e-7,  muh2o=3.43e-7    !kg/m/s
+      
+      real, parameter:: muHe=3.84e-7    ! viscosity He 
+      real, parameter:: laHe=299.e-5    ! thermal conductivity He
+      real, parameter:: cpHe=5193.0     ! J/(kg*K)   
+             
 !< lao3 is not precise values, but o3_n is very small
       real, parameter:: lao=75.9e-5, lao2=56.e-5,  lao3=36.e-5     !kg/m/s
       real, parameter::              lan2=56.e-5,  lah2o=55.e-5    !kg/m/s
@@ -93,8 +102,22 @@ module molecular_diffusion_mod
       real, parameter:: bz=1.3806505e-23   ! Boltzmann constant J/K
       real, parameter:: a12=9.69e18        ! O-O2 binary diffusion coef
       real, parameter:: s12=0.774
-
+!      
+!binary diffusion coeff-nts [O, O2, N2, He]
 !
+      real, parameter:: bd_o1o2 = 9.69e18, sd_o1o2=0.774 
+      real, parameter:: bd_o1n2 = 9.69e18, sd_o1n2=0.774  
+      real, parameter:: bd_o2n2 = 8.30e18, sd_o2n2=0.724     
+      real, parameter:: bd_n2he = 2.11e19, sd_n2he=0.708  
+      real, parameter:: bd_o2he = 2.18e19, sd_o2he=0.708 
+      real, parameter:: bd_o1he = 3.26e19, sd_o1he=0.728
+! hydrogen   
+      real, parameter:: bd_heh1 = 1.10e20, sd_heh1=0.728         
+      real, parameter:: bd_o1h1 = 7.25e19, sd_o1h1=0.710
+      real, parameter:: bd_o2h1 = 4.87e19, sd_o2h1=0.698 
+      real, parameter:: bd_n2h1 = 4.87e19, sd_n2h1=0.698 
+!==========================================================
+
       public molecular_diffusion_init, read_namelist_molecular_diffusion_nml
       public molecular_diffusion_coefs
       public :: med_diss_step
@@ -141,7 +164,7 @@ module molecular_diffusion_mod
       integer :: ierr, f_unit, unit, ios
 
       namelist /molecular_diffusion_nml/ tau_visc, tau_cond, tau_diff, &
-                                         md_layers, md_tadj_layers, &
+                                         md_layers, md_tadj_layers, md_knlimit, &
                                          md_consv_te, md_subcycle, md_helium
 
       unit = stdlog()
@@ -195,7 +218,7 @@ module molecular_diffusion_mod
       spo3  = ind_gas_str
       spo   = spo3 + 1
       spo2  = spo  + 1
-      if( spo.gt.ind_gas_end ) spo=0
+      if( spo.gt.ind_gas_end )  spo=0
       if( spo2.gt.ind_gas_end ) spo2=0
 
       do n=1,dim
@@ -276,6 +299,7 @@ module molecular_diffusion_mod
   use dycore_dis_moleddy_mod,   only :  comp_vicous_heat, edcoef_sles_vert
   use dycore_dis_moleddy_mod,   only :  uvw_viscosity,  tkin_conduction, get_linear_diss
   use dycore_dis_moleddy_mod,   only :  get_minor_diff, dirz_viscosity
+  use dycore_dis_moleddy_mod,   only :  do3_o2 , dh2o_o2               ! ratios of diff-n coef fo4r O3 & H2O
   use multi_gases_mod,          only :  vicpqd, vicvqd	 
   use constants_mod,            only :  cp_air, grav, radius 
   
@@ -292,7 +316,7 @@ module molecular_diffusion_mod
 ! using split-ADIR (alternative directions)
 
   real,    parameter    :: stab_125 =0.125
-  real,    parameter    :: stab_adir = stab_125*1.    ! 1.8   can be 0.25~0.3
+  real,    parameter    :: stab_adir = stab_125*1.8    ! 1.8   can be 0.25~0.3
   			    
   type(fv_grid_bounds_type), intent(IN) :: bd
   type(fv_grid_type),  intent(IN), target :: gridstruct
@@ -331,7 +355,7 @@ module molecular_diffusion_mod
   real, dimension (bd%isd:bd%ied,bd%jsd:bd%jed) :: plyr, temp, visc, cond, diff
   real, dimension (bd%isd:bd%ied,bd%jsd:bd%jed) :: cph2, molw 
   real, dimension (bd%isd:bd%ied,bd%jsd:bd%jed) :: visc_lim, cond_lim, diff_lim 
-   
+  real, dimension (bd%isd:bd%ied,bd%jsd:bd%jed) :: diff_minor   
 ! LES local arrays for the horizontal mixing
 !        
   real, dimension(bd%isd:bd%ied,bd%jsd:bd%jed)       :: edvis, edthc, edmix  
@@ -344,13 +368,12 @@ module molecular_diffusion_mod
 ! Valery may 2023:
 ! accurate storage arrays for visous energy loss
 !  
-      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed  )  :: wdis
-      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed+1  ):: udis
-      real,  dimension(bd%isd:bd%ied+1,bd%jsd:bd%jed  ):: vdis  
+      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed  )  :: wdis, whk
+      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed+1  ):: udis, uhk
+      real,  dimension(bd%isd:bd%ied+1,bd%jsd:bd%jed  ):: vdis, vhk  
         
-      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed  )  :: wk_da
-
-
+      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed  )  :: wk_da, thk
+      real,  dimension(bd%isd:bd%ied,bd%jsd:bd%jed  )  :: qhk1, qhk2
 !
 ! Z_ADIR: vertical direction => [npx, npz] in j-loop
 !
@@ -386,7 +409,7 @@ module molecular_diffusion_mod
   integer :: nord_md2, nord
   integer :: idir, iq, iter, ii, md_iter1, md_iter2, md_itermax
   real :: coefmax, tst, mx, mxk
-  real :: dtsub
+  real :: dtsub, dt_iter
   real :: dekin
   logical :: deep_atmd
   
@@ -465,6 +488,7 @@ module molecular_diffusion_mod
  
       do j=js,je
         do i=is,ie
+	
 	go to 2026
 	 rad_mid = rad_int(i,j,k) + rad_int(i,j,k+1)
          wk_da(i,j)  = arad4/rad_mid/rad_mid
@@ -590,8 +614,15 @@ module molecular_diffusion_mod
       cond3d(:,:,k) = cond(:,:)
       diff3d(:,:,k) = diff(:,:)
       cp3d(:,:,k)       = cph2(:,:)	  
-      mol3d(:,:,k)      = molw(:,:)      
-      
+      mol3d(:,:,k)      = molw(:,:)    
+!-------------------------------------------------------------------------------------------------        
+!  nmsp=3,4;  [0, O2, N2] or [0, O2, N2, He], treating He = 1.-[O+O2+N2] & allowing N2 to be free
+!  and independently transported, see its effects on O/N2 column ratio anf He-polar bulge
+!  for [0, O2, N2] transported  mass-conservation constraint needs to be in place 
+!  He-distributions are not well known He as 1 - O for the upper thermosphere is a good proxy.
+!           call majorsp_diff(nmsp, nq, npx,npy, npz, ng, bd, dt, ak, bk,        &
+!                 gridstruct,flagstruct,domain, tkin, q, delz, grav_int, rad_int)
+!-------------------------------------------------------------------------------------------------        
       if (flagstruct%ufswam_med) then 
          edvis(:,:) = 0.
          edthc(:,:) = 0.
@@ -602,12 +633,14 @@ module molecular_diffusion_mod
 	     
         visc(:,:)     = visc(:,:) + edvis(:,:)
         cond(:,:)     = cond(:,:) + edthc(:,:)
-        diff(:,:)     = diff(:,:) + edmix(:,:)
+	
+!        diff(:,:)     = diff(:,:) + edmix(:,:)
+
 	khvis(:,:,k)  = edvis(:,:)
 	
       endif        
 !
-! option to add eddy mixing to stabilize the geostorm dynamics
+! old option to add eddy mixing to stabilize the geostorm dynamics
 !      
 !      call edcoef_smag2(ng, npx, npy, bd, u,  v, w, edvis, visc, gridstruct)
 
@@ -625,50 +658,131 @@ module molecular_diffusion_mod
        nsubcyle(k) = mxk
        if (nsubcyle(k) < 1.)      md_iter1 =md_iter1+1
        if (nsubcyle(k) .ge. 1. )  md_iter2 =md_iter2+1
-      
-       
-      else 
+             
+    else 
+!
+! level dependent iterations
+!    
+          mx =0.
+        do j=jsd,jed
+          do i=isd,ied
+	    if (flagstruct%deep_atmd) then
+	      daf_kh = wk_da(i,j)            
+	     else
+	      daf_kh = 1.
+	    endif	  	  
+            tst = max(visc(i,j),cond(i,j),diff(i,j))*daf_kh/coefmax
+            if(tst> mx)  mx = tst
+          enddo
+        enddo   
+	     
+	  call mp_reduce_max(mx)
+          iter = ceiling(mx)
+!	  if (k .lt. 10) then
+!            if( is_master() ) write(*,*) ' MD-iter at level ', k, iter, coefmax, mx
+!          endif 
 !
 ! perform the single step without sub-cycles: visc_lim, 
 !
+	     if (iter > 1) then 
+	      dt_iter = dt/iter
+	     else
+	      dt_iter = dt
+	     endif
+	     
           do j=jsd,jed
             do i=isd,ied
-	    if (flagstruct%deep_atmd) then
-	      daf_kh = wk_da(i,j)
+	     if (flagstruct%deep_atmd) then
+	      daf_kh = wk_da(i,j)*dt_iter            ! wk_da =(a/r)^2 < 1
 	     else
-	      daf_kh = 1.
-	    endif
-              visc_lim(i,j) = min(coefmax,visc(i,j))*dt
-              cond_lim(i,j) = min(coefmax,cond(i,j))*dt
-              diff_lim(i,j) = min(coefmax,diff(i,j))*dt
+	      daf_kh = dt_iter
+	     endif
+               visc_lim(i,j) = visc(i,j)*daf_kh
+	       cond_lim(i,j) = cond(i,j)*daf_kh
+	       thk(i,j) = t(i,j,k)
+	       whk(i,j) = wh(i,j,k)
+!	       
+! 2 minor species
+!   binary coefficients for 4 major species [O, O2, N2, He] will be updated separatelly
+!   current diffusion of major species is performed by WAM physics.
+!	       
+	       qhk1(i,j) = qtra(i,j,ind_h2o)
+	       qhk2(i,j) = qtra(i,j,ind_o3)
+	       diff_lim(i,j) = (do3_o2*diff(i,j)+edmix(i,j))  *daf_kh
+	       diff_minor(i,j)= (dh2o_o2*diff(i,j)+edmix(i,j))*daf_kh	       
             enddo
           enddo 
-	  
-	call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy, cond_lim, t(isd,jsd,k),gridstruct,bd)            
-	wdis(:,:) =0.	
-        call deln_flux_explm_wdis(nord_md2,is,ie,js,je,npx,npy, visc_lim, wh(isd,jsd,k),wdis, gridstruct,bd)
+          do j=jsd,jed+1
+            do i=isd,ied
+	    uhk(i,j) = uh(i,j,k)	  
+            enddo
+          enddo 
+          do j=jsd,jed
+            do i=isd,ied+1
+	    vhk(i,j) = vh(i,j,k)	  
+            enddo
+          enddo 	  
+	  	  
+      do ii = 1, iter 
+               
+!	call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy, cond_lim, t(isd,jsd,k),gridstruct,bd)    
+        call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy, cond_lim, thk,gridstruct,bd) 
+	 wdis(:,:) =0.	
+!        call deln_flux_explm_wdis(nord_md2,is,ie,js,je,npx,npy, visc_lim, wh(isd,jsd,k),wdis, gridstruct,bd)
+        call deln_flux_explm_wdis(nord_md2,is,ie,js,je,npx,npy, visc_lim,  whk,wdis, gridstruct,bd)
          udis(:,:) =0.
 	 vdis(:,:) =0.
-        call deln_flux_explm_udvd_dis(nord_md2,is,ie,js,je,npx,npy, visc_lim, &
-                                     uh(isd,jsd,k),vh(isd,jsd,k), udis, vdis, gridstruct,bd)
-				     
-	iq=ind_h2o			     
-	call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy,  diff_lim,qtra(isd,jsd,iq),gridstruct,bd)	
-        iq=ind_o3
-	call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy,  diff_lim,qtra(isd,jsd,iq),gridstruct,bd)
-!
+!        call deln_flux_explm_udvd_dis(nord_md2,is,ie,js,je,npx,npy, visc_lim, &
+!                                     uh(isd,jsd,k),vh(isd,jsd,k), udis, vdis, gridstruct,bd)
+       call deln_flux_explm_udvd_dis(nord_md2,is,ie,js,je,npx,npy, visc_lim, &
+                                     uhk, vhk, udis, vdis, gridstruct,bd)
+!				     
+! tracers diff_lim/diff_minor for minor tracers; OLD is "crudely" defined by O-O2 collision rate [9.69e18 x T^0.774/Nair]
+!H2O				     
+       call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy,  diff_minor, qhk1,gridstruct,bd)
+!O3       	
+       call deln_flux_explm(nord_md2,is,ie,js,je,npx,npy,  diff_lim, qhk2,gridstruct,bd)  
+
 ! add viscous heating here.....
 !  
         do j=js,je
           do i=is,ie           
             dekin = wdis(i,j) + .5*(vdis(i, j)+vdis(i+1, j))+ &
 	                        .5*(udis(i,j) +udis(i,j+1))
-            t(i,j,k) = t(i,j,k)+ dekin/cph2(i,j)
-	    qh(i,j,k,ind_h2o) = qtra(i,j,ind_h2o)
-	    qh(i,j,k,ind_o3) = qtra(i,j,ind_o3)	
+            thk(i,j) = thk(i,j)+ dekin/cph2(i,j)
 	  enddo
-	 enddo  
-	 			
+	 enddo 
+!       
+        if (ii > 1 .and. ii <= iter ) then
+	    call mpp_update_domains(thk, domain, complete=.true.)
+	    call mpp_update_domains(whk, domain, complete=.true.)
+	    call mpp_update_domains(qhk1, domain, complete=.true.)
+	    call mpp_update_domains(qhk2, domain, complete=.true.)
+	    call mpp_update_domains(uhk, vhk, domain, gridtype=DGRID_NE, complete=.true.)	    	    	    
+	endif
+!	  
+	enddo    ! iterations ii 
+	
+        do j=jsd,jed
+          do i=isd,ied  
+	  t(i,j,k) = thk(i,j) 
+	  wh(i,j,k) = whk(i,j) 
+	  qh(i, j, k,ind_h2o) = qhk1(i,j)
+	  qh(i, j, k,ind_o3)  = qhk2(i,j) 
+	  enddo
+	enddo
+	
+          do j=jsd,jed+1
+            do i=isd,ied
+	     uh(i,j,k)=uhk(i,j)	  
+            enddo
+          enddo 
+          do j=jsd,jed
+            do i=isd,ied+1
+	    vh(i,j,k)=vhk(i,j) 	  
+            enddo
+          enddo 	
+	    				
       endif      ! md_subcycle
      
     enddo        ! loop k=1, md_layers
@@ -1016,7 +1130,13 @@ module molecular_diffusion_mod
 ! molecular and eddy diffusion only for minor species, excluding the major species O-O2-N2-He
 ! Separate coupled binary diffusion equations are applied for "major" gases to conserve the mass 
 ! To do 3x3 or 2x2 coupled diffusion equations with six D(i,j) - binary coef. 
-!   (o-o2, o-n2, o2-n2, o2-he, o-he, n2-he) 1D-vertical binary diffusion is in WAM physics (O-O2-N2)
+!   (o-o2, o-n2, o2-n2, o2-he, o-he, n2-he) 1D-vert binary diffusion is in WAM physics (O-O2-N2)
+!
+! Form   qmsp(:, nz, 4), nair, nmsp [Dij(2,3)  => Vdiff_ij( all layers and is:ie)
+!
+!       call get_majorsp_diff(dt, daf_kz, p2h2e, kzq, pint, dp2, pmid,   grav2, is, ie, &
+!                 isd, ied, jsd, jed, npz, qmsp, 'qmsp' )
+! minor species MED
 !	
         do iq=1,nq
 	  if ((iq == ind_h2o) .or. (iq == ind_o3) ) &	
@@ -1113,5 +1233,573 @@ module molecular_diffusion_mod
             call timing_off('med_wamrun')
  return
  end subroutine med_diss_step
-
+ 
 end module molecular_diffusion_mod
+
+!---------------------------------------------------
+
+  module multidiff_solver
+  
+!----------------------------------------------------
+! O-O2-N2-He Multi-Diff Solver for major species
+! computr diffusive velocities (V) & fluxes (F)
+! vertically implicit block-(ns x ns)-tridiag solver
+! N2= 1 -sum(qi, i=1,3)
+!    A # V = B  V=[Vo, Vo2, Vhe, Vn2]
+!   B[i] = -dq[i]/dx + others terms
+!   F[i]= rho*V[i]*q[i]
+!-----------------------------------------------
+
+   use mpp_domains_mod,    only: domain2d
+   
+   use fv_arrays_mod,      only: fv_grid_type, fv_grid_bounds_type, fv_flags_type
+   
+   use fv_mp_mod,          only: is_master
+   use fv_mp_mod,          only: start_group_halo_update, complete_group_halo_update
+   use fv_mp_mod,          only: group_halo_update_type
+   
+   use fv_timing_mod,      only: timing_on, timing_off
+!   
+   use molecular_diffusion_mod, only : md_helium, amo, amo2, amn2, amhe, bz
+   use molecular_diffusion_mod, only : bd_o1o2, sd_o1o2 
+   use molecular_diffusion_mod, only : bd_o1n2, sd_o1n2
+   use molecular_diffusion_mod, only : bd_o1he, sd_o1he   
+   use molecular_diffusion_mod, only : bd_o2he, sd_o2he
+   use molecular_diffusion_mod, only : bd_o2n2, sd_o2n2
+   use molecular_diffusion_mod, only : bd_n2he, sd_n2he    
+             
+   implicit none
+   
+   integer, parameter :: ns = 4       ! O-O2-He-N2
+   integer, parameter :: nred = ns-1  ! N2 flux = -sum(fluxes-O-O2-He)
+   
+   contains
+
+!==================================================
+! Solve a small block system:
+!
+! A * X = RHS [4 x nrhs]
+!
+! A: 4 x 4  N2-O-O2-He
+!            RHS: 4 x nrhs
+!==================================================
+
+ subroutine solve_nb(nb, Ain, Rin,X,nrhs)
+
+ implicit none
+ integer, intent(in) :: nb, nrhs
+
+ real, intent(in) :: Ain(nb,nb)
+ real, intent(in) :: Rin(nb,nrhs)
+
+ real, intent(out) :: X(nb,nrhs)
+
+ real :: M(nb,nb+nb)
+ real :: temp,factor
+ integer :: i,j,k,p
+
+ M(:,1:nb)=Ain
+ M(:,nb+1:nb+nrhs)=Rin
+
+! Gaussian elimination with partial pivoting [4,4]
+
+ do k=1,nb
+
+    p=k
+
+    do i=k+1,nb
+        if(abs(M(i,k)) > abs(M(p,k))) p=i
+    enddo
+
+    if(abs(M(p,k)) < 1.e-40) then
+        error stop "Singular block matrix"
+    endif
+
+    if(p /= k) then
+        do j=1,nb+nrhs
+            temp=M(k,j)
+            M(k,j)=M(p,j)
+            M(p,j)=temp
+        enddo
+    endif
+
+    do i=k+1,nb
+        factor=M(i,k)/M(k,k)
+        do j=k+1,nb+nrhs
+            M(i,j)=M(i,j)-factor*M(k,j)
+        enddo
+        M(i,k)=0.
+    enddo
+  enddo
+
+! Back substitution
+
+ do j=1,nrhs
+    do i=nb,1,-1
+
+        X(i,j)=(M(i,nb+j)- &
+          sum(M(i,i+1:nb)*X(i+1:nb,j)))/M(i,i)
+
+    enddo
+ enddo
+
+end subroutine solve_nb
+
+!=========================================================
+! Invert a ns x ns matrix using Gaussian elimination
+!=========================================================
+  subroutine invert_ns(a,ainv,nm, ierr)
+    implicit none
+   integer, intent(in) :: nm
+    real, intent(in)   :: a(nm,nm)
+    real, intent(out)  :: ainv(nm,nm)
+    integer, intent(out) :: ierr
+
+    real :: w(nm,2*nm), tmp(2*nm)
+    real :: fac,piv,scale
+
+    integer :: i,j,k,p
+
+    ierr=0
+    w(:,:)=0.0
+    w(:,1:nm)=A
+     do i=1,nm
+       w(i,i+3)=1.0
+     enddo
+     scale=maxval(abs(a))     
+     if(scale<=0.) then
+       ierr=-1
+       return
+     endif
+    do k=1,nm
+       p=k
+      do i=k+1,nm
+          if(abs(w(i,k))>abs(w(p,k))) p=i
+       enddo
+       
+!       if(abs(w(p,k))<1.e-14*scale) then
+!          ierr=2
+!          return
+!       endif
+
+       if(p/=k) then
+          tmp(:)=w(k,:)
+          w(k,:)=w(p,:)
+          w(p,:)=tmp
+       endif
+       piv=w(k,k)
+       w(k,:)=w(k,:)/piv    
+        do i=1,3
+          if(i/=k) then
+             fac=w(i,k)
+             w(i,:)=w(i,:)-fac*w(k,:)
+          endif
+       enddo
+    enddo
+         Ainv=w(:,nm+1: 2*nm)    
+  end subroutine invert_ns
+!==================================================
+! Block tridiagonal solver
+!
+! A(k)*x(k-1) + B(k)*x(k)
+! + C(k)*x(k+1) = RHS(k)
+!
+!==================================================
+
+ subroutine block_tridiag(nb,nz, A, B, C,RHS,X)
+
+ implicit none
+
+ integer, intent(in) :: nb, nz
+ real, intent(in) :: A(nb,nb,nz)
+ real, intent(in) :: B(nb,nb,nz)
+ real, intent(in) :: C(nb,nb,nz)
+ real, intent(in) :: RHS(nb,nz)
+
+ real, intent(out) :: X(nb,nz)
+!locals
+ real :: CP(nb,ns,nz)
+ real :: DP(nb,nz)
+
+ real :: BT(nb,nb)
+ real :: RT(nb,1), R0(nb,1)
+ real :: CT(nb,nb)
+ real :: DT(nb,1)
+ real :: SOL(nb,nb)
+ real :: TEMP(nb,1)
+
+ integer :: k
+
+! First height layer
+! call solve_ns(B(:,:,1), &
+!    reshape(RHS(:,1),(/ns,1/)),DP(:,1:1),1)
+
+ R0(:,1)=RHS(:,1)
+ call solve_nb(nb, B(:,:,1), R0, DT, 1)
+ DP(:,1)=DT(:,1)
+ call solve_nb(nb, B(:,:,1),C(:,:,1),CP(:,:,1:1),nb)
+
+! Forward elimination
+
+ do k=2,nz
+    BT=B(:,:,k) - matmul(A(:,:,k),CP(:,:,k-1))
+    RT(:,1)=RHS(:,k)-matmul(A(:,:,k),DP(:,k-1))
+
+    if(k < nz) then
+        call solve_nb(nb, BT,C(:,:,k),CT,nb)
+        CP(:,:,k)=CT
+    endif
+    call solve_nb(nb, BT, RT, DT,1)
+    DP(:,k)=DT(:,1)
+ enddo
+
+! Back substitution
+
+  X(:,nz)=DP(:,nz)
+  do k=nz-1,1,-1
+    X(:,k)=DP(:,k)-matmul(CP(:,:,k),X(:,k+1))
+  enddo
+ end subroutine block_tridiag
+! 
+ subroutine mmr_to_vmr(q, mw, x, mwimp)
+
+  implicit none
+  real, intent(in)  :: q(ns), mw(ns)
+  real, intent(out) :: x(ns), mwimp(ns)
+!locals
+  integer :: i
+  real :: meanmw
+
+   meanmw = 1./sum( q/mw )
+   do i = 1, ns
+!    q(i) = x(i) * mw(i) / meanmw
+     mwimp(i)  = meanmw/mw(i) 
+     x(i) = q(i) * mwimp(i) 
+   enddo
+ end subroutine mmr_to_vmr
+ 
+ subroutine  Kdif_from_Dij(qv, mw, Dij,Kdif_ij,ierr) 
+ 
+ implicit none
+! 
+! Dij -binary of B&K-1973 without 1/Nair
+! 
+ real,       intent(in) :: qv(ns), mw(ns), Dij(ns, ns)
+ integer, intent(inout) :: ierr
+ real,    intent(inout) :: Kdif_ij(ns-1, ns-1)
+!
+! locals
+! 
+ integer :: i, j, k 
+ real :: A(nred, nred), xv(ns), mwimp(ns) 
+ real :: Ainv(nred, nred), B(nred, nred)
+ ierr = 0
+ 
+  call mmr_to_vmr(qv, mw, xv, mwimp)
+  
+  do i=1,nred
+   do j=1,nred
+     if(i==j) then
+       do k=1,ns
+         if(k/=i) A(i,i)=A(i,i)+Xv(k)/Dij(i,k)*mwimp(i)             
+       enddo
+        A(i,i)=-A(i,i)-xv(i)/Dij(i,ns)*mwimp(ns)
+	B(i,i)=xv(i)*mwimp(ns) -mwimp(i)*(1.-xv(i))
+      else
+        A(i,j)=-xv(i)*(1./Dij(i,ns)*mwimp(ns)-1./Dij(i,j)*mwimp(j))
+	B(i,j)=xv(i)*(mwimp(ns)-mwimp(j))
+      endif
+     
+    enddo
+   enddo 
+    
+!      
+! fastest invert 
+!     
+      call inv_det3x3(A, Ainv, ierr)
+      
+      Kdif_ij = matmul(Ainv, B)
+      
+ end subroutine Kdif_from_Dij
+!--------------------------------------------------
+! Multi-component Stefan-Maxwell diffusion at given box/layer
+!
+! Input:
+! x       : volume mixing rations ni/Nair
+! y       : mass mixing rations   yi = xi*mu_i/mu_air
+! Dij     : binary diffusion coefficients (m2/s)~ Aij*T^s/Nair
+! dforce  : generalized driving forces (1/m)
+! rho     : total mass density (kg/m3)
+!
+! Output:
+! vdiff             : diffusion velocities (m/s)
+! flux_diff     : mass diffusion fluxes (kg/m2/s)
+!-------------------------------------------------- 
+ subroutine multicomp_diff_box(x, y, Dij,dforce,rho, &
+                                vdiff, flux_diff)
+!
+!  A # Vdiff = B = -dX/dz (dx or dy) X-vmr 
+!  Dij - symmetric matrix for binary off-diagonal coefficients
+!      - with zero diag-elements Doo = Dii = 0
+!
+  implicit none
+
+  real, intent(in) :: x(ns), y(ns)
+  real, intent(in) :: Dij(ns,ns)
+  real, intent(in) :: dforce(ns)
+  real, intent(in) :: rho
+
+  real, intent(out) :: vdiff(ns)
+  real, intent(out) :: flux_diff(ns)
+  
+!locals
+  real :: A(ns,ns)
+  real :: B(ns)
+
+   integer :: i, j
+   A = 0.
+   B = 0.
+! First three Stefan-Maxwell equations
+  do i = 1, ns-1
+    B(i) = -dforce(i)
+    do j = 1, ns
+        if (j /= i) then
+            A(i,i) = A(i,i) + x(i)*x(j)/Dij(i,j)
+            A(i,j) = -x(i)*x(j)/Dij(i,j)
+        end if
+    enddo
+  enddo   
+! Fourth equation: mass-average reference frame
+    do j = 1, ns
+     A(ns,j) = y(j)
+    end do
+!    b(ns) = 0. sum(Vj*Yj) =0
+! Solve coupled equations
+
+   call solve_nb(ns, A,b,vdiff,1)
+
+! Calculate mass diffusion flux
+   do i = 1, ns
+    flux_diff(i) = rho*y(i)*vdiff(i)
+   end do   
+ end subroutine multicomp_diff_box
+! 
+ subroutine majorsp_diff(nmsp, nq, npx,npy, npz, ng, bd, dt, ak, bk, &
+                         gridstruct,flagstruct,domain, tkin, q, delz, grav_int, rad_int, pe)
+			    
+  use multi_gases_mod,          only :  vicpqd, vicvqd	 
+  use constants_mod,            only :  cp_air, grav, radius 
+  use tp_core_mod,              only :  deln_flux_explm  
+  
+  use tracer_manager_mod,  only: get_tracer_index  
+  use field_manager_mod,   only: MODEL_ATMOS  
+  
+  implicit none
+   		    
+! stability for subcycling:  
+! using split-ADIR
+
+  real,    parameter    :: stab_125 =0.125
+  real,    parameter    :: stab_adir = stab_125*1.8    ! 1.8   can be 0.25~0.3
+  			    
+  type(fv_grid_bounds_type), intent(IN) :: bd
+  type(fv_grid_type),  intent(IN), target :: gridstruct
+  type(fv_flags_type), intent(IN), target :: flagstruct
+  type(domain2d), intent(inout) :: domain
+  type(group_halo_update_type) :: i_pack(6)
+  
+  integer, intent(in) :: nmsp, nq, npx,npy, npz, ng
+  real,    intent(in) ::  dt
+  real,    intent(in) ::  ak(npz+1), bk(npz+1) 
+  real, intent(in)    :: pe(bd%is-1:bd%ie+1, npz+1,bd%js-1:bd%je+1) !< Eulerian interface pressure (pascal)
+  real, intent(in)    :: tkin(bd%isd:bd%ied,bd%jsd:bd%jed,npz)
+ 
+!  real, intent(in):: delp(bd%isd:bd%ied,bd%jsd:bd%jed,npz)
+  real, intent(in):: delz(bd%is:,bd%js:,1:)
+
+  real, intent(inout):: q( bd%isd:bd%ied,bd%jsd:bd%jed,npz, nq) 
+  real, intent(in) ::   grav_int(bd%isd:bd%ied,bd%jsd:bd%jed, npz+1)
+  real, intent(in) ::   rad_int (bd%isd:bd%ied,bd%jsd:bd%jed, npz+1) 
+  
+! locals
+  integer :: is, ie, isd, ied
+  integer :: js, je, jsd, jed 
+    
+  integer :: ierr  
+  integer :: i, j, k, iq, kk, ii, ik, ijm
+  
+  integer :: ind_o1, ind_o2, ind_n2, ind_he 
+!---------------------------------------------------- 
+  real :: pijk, rho, rnair, mw, tk, rbz
+  
+  real ::  Dijk(ns, ns, npz), Dij(ns, ns) 
+  real ::  drhs(ns), vdiff(ns), flux_diff(ns)
+  real ::  xmol(ns), q4(ns), mwq(ns)
+  
+  real ::  q4z(npz, ns), A33(ns-1, ns-1, npz), C33(ns-1, ns-1, npz)
+  real ::  B33(ns-1, ns-1, npz), D33(ns-1, npz), Xs(ns-1, npz)
+   
+  real ::  Kdifz(ns-1, ns-1, npz), Kdif_ij(ns-1, ns-1) 
+  real ::  Kdif3d(bd%isd:bd%ied, bd%jsd:bd%jed, npz, 9)
+!----------------------------------------------------    
+  is  = bd%is
+  ie  = bd%ie
+  js  = bd%js
+  je  = bd%je
+  isd = bd%isd
+  ied = bd%ied
+  jsd = bd%jsd
+  jed = bd%jed
+  ijm = (ied-isd+1)*(jed-jsd+1)
+   
+  mwq(1:4) =[amo, amo2, amhe, amn2] 
+  rbz = 1./bz
+  
+
+       ind_o2 = get_tracer_index (MODEL_ATMOS, 'spo2')
+       ind_o1 = get_tracer_index (MODEL_ATMOS, 'spo') 
+       
+    if (md_helium) then 
+         ind_he = get_tracer_index (MODEL_ATMOS, 'sphe') 
+    else
+         ind_he = -1 
+    endif 	     
+  do j= js, je  
+   do i= is, ie
+   
+    do k =1, npz
+     q4z(k,1) =q(i,j,k, ind_o1)
+     q4z(k,2) =q(i,j,k, ind_o2)
+     q4z(k,ns) = 1. - q4z(k,1)-q4z(k,2)
+     if (md_helium) then 
+      q4z(k,3) =q(i,j,k, ind_he)
+      q4z(k,ns) = 1. -q4z(k,3)
+     endif 
+     
+     do iq=1, ns
+      Dij(iq,iq) =0.
+     enddo
+      pijk = .5*(pe(i,k,j)+pe(i,k+1,j))
+      tk = tkin(i,j,k)
+      rnair = bz*tk/pijk 
+! m2/s*m-3 Dij  Dij/nair = m2/s    
+  
+      Dij(1,2) = bd_o1o2*(tk **sd_o1o2) 
+      Dij(2,1) = Dij(1,2)
+      Dij(1,3) = bd_o1n2*(tk **sd_o1n2)  
+      Dij(3,1) = Dij(1,3)  
+      Dij(2,3) = bd_o2n2*(tk **sd_o2n2)
+      Dij(3,2) = Dij(2,3)
+      if (ns == 4) then
+      Dij(1,4) = bd_o1he*(tk **sd_o1he)  
+      Dij(4,1) = Dij(1,4)        
+      Dij(2,4) = bd_o2he*(tk **sd_o2he) 
+      Dij(4,2) = Dij(2,4)
+      Dij(3,4) = bd_n2he*(tk **sd_n2he)  
+      Dij(4,3)=Dij(3,4)
+      endif 
+      
+      call  Kdif_from_Dij(q4z(k,1:ns), mwq, Dij, Kdif_ij,ierr) 
+      Kdif_ij(:,:) = Kdif_ij(:,:)*rnair
+      Kdifz(:,:,k) = Kdif_ij
+      
+!      call  multicomp_diff_box(vq4, q4, Dij, drhs ,rho, vdiff, flux_diff)
+!-------------------------------------------------------------------------       
+! 
+! store Kdif3d(:,:, :, 9) = Kdif_ij
+!  call get_minor_diff(dt, daf_kz, p2h2e, kzq, pint, dp2, pmid,   grav2, is, ie, &
+!	               isd, ied, jsd, jed, npz, q2(:,:,iq), 'qdis' )
+!-------------------------------------------------------------------------
+     do kk=1, nred
+      do ii=1, nred 
+       ik = (kk-1)*nred+ii
+       Kdif3d(i, j, k, ik) = Kdif_ij(ii,kk)
+     enddo
+    enddo
+! d[qi]/dt = d [Kii * qi]/dz + d[sum( Kij * qj]/dz 
+    do ii = 1, ns-1 
+       D33(ii, k) = q4z(k, ii)    
+    enddo 
+!-----------------------------------------------    
+!  Kdifz(nb, nb, nz)  Diff-coef at mid-layers
+!  => edges to define Fluxes <=
+!  define A33,B33,C33,RHS3
+!
+    enddo
+!     call block_tridiag(npz,A33,B33,C33, D33, qv4z)
+!      
+   enddo
+  enddo 
+  
+  
+ end subroutine majorsp_diff
+!
+ subroutine inv_det3x3(A, Ainv, ierr)
+ implicit none
+ 
+!explicit analytical inversion using the cofactor matrices and Cramer's rule.
+
+    real, intent(in)  :: A(3,3)
+    real, intent(out) :: Ainv(3,3)
+
+    integer,  intent(out) :: ierr
+!locals    
+    real :: det, inv_det
+    real :: c11, c12, c13, c21, c22, c23, c31, c32, c33    
+   
+    
+    c11 =  (A(2,2)*A(3,3) - A(2,3)*A(3,2))
+    c21 = -(A(2,1)*A(3,3) - A(2,3)*A(3,1))
+    c31 =  (A(2,1)*A(3,2) - A(2,2)*A(3,1))   
+     
+    det = A(1,1)*c11 + A(1,2)*c21 + A(1,3)*c31
+    
+    if (abs(det) <= tiny(1.0)) then
+        ierr = -1
+        Ainv = 0.0
+        return
+    end if
+     ierr =0
+     inv_det = 1.0/det
+     
+!    c12
+    Ainv(1,2) = -(A(1,2)*A(3,3) - A(1,3)*A(3,2))*inv_det
+!    c22
+    Ainv(2,2) =  (A(1,1)*A(3,3) - A(1,3)*A(3,1))*inv_det
+!    c32
+    Ainv(3,2) = -(A(1,1)*A(3,2) - A(1,2)*A(3,1))*inv_det
+
+!    c13
+    Ainv(1,3) =  (A(1,2)*A(2,3) - A(1,3)*A(2,2))*inv_det
+!    c23
+    Ainv(2,3) = -(A(1,1)*A(2,3) - A(1,3)*A(2,1))*inv_det
+!    c33
+    Ainv(3,3) =  (A(1,1)*A(2,2) - A(1,2)*A(2,1))*inv_det  
+    
+    Ainv(1,1) = c11 *inv_det
+    Ainv(2,1) = c21 *inv_det
+    Ainv(3,1) = c31 *inv_det
+!    
+ end subroutine inv_det3x3 
+ 
+ subroutine solve_3x3(nb, A33, D3, X3)
+! 
+! A33 # X3 = R3
+!
+  integer, intent(in) :: nb
+  real ,   intent(in) :: A33(nb, nb), D3(nb)
+  real ,   intent(out) :: X3(nb) 
+! local
+  integer :: ierr, k
+  real ::  Ainv(nb, nb)
+  
+  call inv_det3x3(A33, Ainv, ierr)
+  do k=1, nb 
+   x3(k) = sum(Ainv(k, 1:nb)*d3(1:nb))
+  enddo 
+ end subroutine solve_3x3  
+ 
+end module multidiff_solver
+
+
+

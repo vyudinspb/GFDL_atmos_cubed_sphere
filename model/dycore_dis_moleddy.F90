@@ -75,12 +75,13 @@ module dycore_dis_moleddy_mod
       implicit none
       integer :: ind_gas_str, ind_gas_end      
       
-! namelist molecular_diffusion_nml
+! ..............................................namelist molecular_diffusion_nml
 
       integer :: md_layers, md_tadj_layers
       real    :: tau_visc, tau_cond, tau_diff
       real    :: md_consv_te
-      logical :: md_subcycle
+      logical :: md_subcycle      
+      logical :: md_knlimit = .true.
       logical :: md_nonconsv_teold = .false.   
       logical :: con_adj = .false.               ! it can be namelist-parameter ...les_conadj 
 !      
@@ -89,7 +90,7 @@ module dycore_dis_moleddy_mod
       logical :: md_helium
 !
 !  
-! namelist /eddy_les_nml/    
+!.......................................! namelist /eddy_les_nml/    
 ! 
       real :: les_kzmin, les_kzmax, les_khmin, les_khmax ! max-min eddy viscosity of SLES
       real :: les_lzmin, les_lhmin, les_lzmax, les_lhmax ! max-min values of eddy lenghts
@@ -118,8 +119,8 @@ module dycore_dis_moleddy_mod
 !      
 ! define some constants A*T^0.69 ~> T^0.69 -dependence og 
 !                       of  Banks & Kockarts, 1973 can provide large errors
-!   Coefficients  based on Pavlov (2017, 2019) will be tested next
-!  
+!   Coefficients  based on Pavlov (2017, 2019) will be tested in the next
+!                 versions
 !==========================================================================  
 !< muo3 and muh2o are not precise, correct later
 ! corrected https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=907539
@@ -135,8 +136,11 @@ module dycore_dis_moleddy_mod
       real, parameter::               cpn2=1031.108, cph2o=1846.00
       real, parameter:: avgd=6.0221415e26  ! Avogadro constant
       real, parameter:: bz=1.3806505e-23   ! Boltzmann constant J/K
-      real, parameter:: a12=9.69e18 ! O-O2 diffusion params
-      real, parameter:: s12=0.774
+      real, parameter:: a12=9.69e18        ! O-O2 diffusion params 1/m/s/[T^s]
+      real, parameter:: s12=0.774          ! T^s12
+      real, parameter:: s12min=0.5         ! for minor species
+      real, parameter:: do3_o2 = 3.58/9.69 !  D(o3) =do3_o2*D(o,o2)   
+      real, parameter:: dh2o_o2= 4.56/9.69 !  D(h2o) =dh2o_o2*D(o,o2)               
 !
 ! 2026: V. Yudin: helium He and H for the top-lid Starlink density predictions
 !
@@ -190,7 +194,7 @@ module dycore_dis_moleddy_mod
       integer :: ierr, f_unit, unit, ios
 
       namelist /molecular_diffusion_nml/ tau_visc, tau_cond, tau_diff, &
-                                         md_layers, md_tadj_layers, &
+                                         md_layers, md_tadj_layers, md_knlimit, &
                                          md_consv_te, md_subcycle, md_helium 
 					 
       namelist /eddy_les_nml/ les_kzmin, les_kzmax, les_khmin, les_khmax, &
@@ -202,7 +206,7 @@ module dycore_dis_moleddy_mod
       tau_diff  = tau_visc  !  not active
       md_tadj_layers = 0    !  not active
       md_consv_te =.true.   !  not active
-      
+      md_knlimit =.true.    ! limiter for kinematic molecular coef:  vu_cap = 1/(1./vu + 1./vu_kn)
       md_helium =.false.
       md_layers = 70        ! active only in "old" versions domain in layers where Hor_MDiF is applied    
       
@@ -1005,18 +1009,21 @@ module dycore_dis_moleddy_mod
       real   qo,  qo2,  qo3,  qn2,  qh2o, qhe
       real   o_n, o2_n, o3_n, n2_n, h2o_n, he_n 
       real   mu, la, t69, rho, cpx, cvx, rho1
-
+      real :: cmax, dkn_lim, tkn_lim, vkn_lim, ht8, hexo, mvel,kbvel, grd
+      real :: beta_kn 
 !constants
       a12bz = a12  * bz
       avgdbz= avgd * bz
-
-      	
+      kbvel = 8314.46*2./atan(1.0)
+      grd = 9.0/8314.46	
+      beta_kn  =3. *1.
+      
       do n=1,dim
 !check
 !        if(plyr(n).le.0.0) call mpp_error(FATAL,"ERROR non positive value of plyr")
 !        if(temp(n).le.0.0) call mpp_error(FATAL,"ERROR non positive value of temp")
 
-        d12(n) = a12bz*temp(n)**s12 * temp(n)/plyr(n)
+        d12(n) = a12bz*temp(n)**s12min * temp(n)/plyr(n)
 	
 !        if( d12(n).lt.0.0 .and. is_master() ) then
 !          write(*,*) 'ERROR negative d12 a12bz temp plyr s12 ', &
@@ -1076,6 +1083,28 @@ module dycore_dis_moleddy_mod
 !vay-bug        lam(n) = la * t69 / rho / cvx only for control-volume Z-coordinate system
         lam(n) = la * t69 *rho1 / cpx
 
+!
+      if (md_knlimit) then
+      
+       cmax = max(d12(n), lam(n), mur(n))
+       if ( cmax > 1.e5 ) then 
+       
+! biharmonic Knudsen number limiters Kn=Lpath/Hp above 300-400 km 
+! 
+!  500-600 km Dmax_cap ~(1-4)e7 m2/s < 1-6.e(8) m2/s D_exp growth
+
+         ht8 = temp(n)/molw(n)
+	 hexo = grd/ht8
+	 mvel =beta_kn/sqrt(ht8*kbvel)*hexo   ! Kn= 3*diff/molvel/[Hscale =RT/mg) grav = 9.
+         dkn_lim = d12(n)*mvel
+	 tkn_lim = lam(n)*mvel
+	 vkn_lim = mur(n)*mvel
+	  d12(n) = d12(n)/(1.+dkn_lim)
+	  lam(n) = lam(n)/(1.+tkn_lim)
+	  mur(n) = mur(n)/(1.+vkn_lim)
+	endif  
+      endif 
+      
       enddo
      
       return
